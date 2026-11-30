@@ -249,12 +249,22 @@ def simular(semilla=7, con_integral=True, anti_windup=True, t_conmutacion_n1=T_C
 # 4. GRAFICOS
 # ----------------------------------------------------------------------------
 
-AZUL = "#2a78d6"      # temperatura (variable controlada)
-NARANJA = "#eb6834"   # carga termica
-AGUA = "#1baf7a"      # senal de control y potencia frigorifica
-ROJO = "#e34948"      # estado critico
-GRIS = "#52514e"
-GRIS_TENUE = "#c9c8c4"
+# Paleta sobria en grises (grafito) con un unico acento ocre.
+GRAFITO = "#3b3b3b"     # variable principal: temperatura, senal de control, potencia frigorifica
+OCRE = "#b07d2b"        # acento: carga termica y control P en la comparacion
+GRIS = "#5f5f5f"        # textos y rotulos
+GRIS_MEDIO = "#8c8c8c"  # referencia (consigna)
+GRIS_TENUE = "#c8c8c8"  # ejes, grilla, eventos y capacidad disponible
+BANDA = "#e2e2e2"       # banda de normalidad
+FONDO = "#f3f3f3"       # rango recomendado ASHRAE
+
+# Misma tipografia que el informe (Calibri) si esta instalada; coma decimal en los ejes.
+from matplotlib import font_manager
+from matplotlib.ticker import FuncFormatter
+if any(f.name == "Calibri" for f in font_manager.fontManager.ttflist):
+    plt.rcParams["font.family"] = "Calibri"
+COMA = FuncFormatter(lambda v, _: f"{v:g}".replace(".", ","))
+TAM_ROTULO, TAM_EJES, TAM_NOTA = 10.5, 9.5, 9
 
 EVENTOS = [
     (T_OLA_CALOR, "Ola de calor"),
@@ -268,7 +278,7 @@ def marcar_eventos(ax):
     for t_ev, etiqueta in EVENTOS:
         ax.axvline(t_ev / 60.0, color=GRIS_TENUE, lw=1, ls=":", zorder=0)
         ax.annotate(etiqueta, xy=(t_ev / 60.0, 1.01), xycoords=("data", "axes fraction"),
-                    fontsize=7.5, color=GRIS, ha="center", va="bottom")
+                    fontsize=TAM_NOTA, color=GRIS, ha="center", va="bottom")
 
 
 def estilo(ax):
@@ -276,112 +286,108 @@ def estilo(ax):
     ax.spines["right"].set_visible(False)
     ax.spines["left"].set_color(GRIS_TENUE)
     ax.spines["bottom"].set_color(GRIS_TENUE)
-    ax.tick_params(colors=GRIS, labelsize=8.5, length=3)
-    ax.grid(axis="y", color=GRIS_TENUE, lw=0.6, alpha=0.55)
+    ax.tick_params(colors=GRIS, labelsize=TAM_EJES, length=3)
+    ax.grid(axis="y", color=GRIS_TENUE, lw=0.6, alpha=0.6)
     ax.set_axisbelow(True)
     ax.set_xlim(0, T_FINAL / 60.0)
+    ax.xaxis.set_major_formatter(COMA)
+    ax.yaxis.set_major_formatter(COMA)
+
+
+def rotulos(ax, y):
+    ax.set_ylabel(y, fontsize=TAM_ROTULO, color=GRIS)
+    ax.set_xlabel("Tiempo [min]", fontsize=TAM_ROTULO, color=GRIS)
+
+
+def guardar(fig, ruta):
+    fig.tight_layout()
+    fig.savefig(ruta, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
 
 
 def graficar(r, ruta_base):
     tmin = r["t"] / 60.0
+    fin = T_FINAL / 60.0
 
-    # ---- Figura 1: variable controlada con bandas de operacion ----
+    # ---- Figura 2 del informe: variable controlada con bandas de operacion ----
     fig, ax = plt.subplots(figsize=(9.2, 3.6), dpi=200)
-    ax.axhspan(ASHRAE_MIN, ASHRAE_MAX, color=AGUA, alpha=0.07, lw=0)
-    ax.axhspan(R_TEMP - BANDA_NORMAL, R_TEMP + BANDA_NORMAL, color=AZUL, alpha=0.10, lw=0)
-    ax.axhline(R_TEMP, color=GRIS, lw=1.2, ls="--")
-    ax.axhline(ASHRAE_MAX, color=ROJO, lw=1.0, ls="-.")
-    ax.plot(tmin, r["temp"], color=AZUL, lw=2.0, solid_capstyle="round")
+    ax.axhspan(ASHRAE_MIN, ASHRAE_MAX, color=FONDO, lw=0)
+    ax.axhspan(R_TEMP - BANDA_NORMAL, R_TEMP + BANDA_NORMAL, color=BANDA, lw=0)
+    ax.axhline(R_TEMP, color=GRIS_MEDIO, lw=1.1, ls="--")
+    ax.axhline(ASHRAE_MAX, color=GRAFITO, lw=1.0, ls="-.")
+    ax.plot(tmin, r["temp"], color=GRAFITO, lw=1.8, solid_capstyle="round")
     marcar_eventos(ax)
-    ax.annotate("Consigna R = 22 °C", xy=(T_FINAL / 60.0 - 2, R_TEMP), fontsize=8, color=GRIS,
+    ax.annotate("Consigna R = 22 °C", xy=(fin - 2, R_TEMP), fontsize=TAM_NOTA, color=GRIS,
                 ha="right", va="bottom")
-    ax.annotate("Límite recomendado ASHRAE = 27 °C", xy=(2, ASHRAE_MAX), fontsize=8,
-                color=ROJO, ha="left", va="bottom")
-    ax.annotate("Banda de normalidad ±1 °C", xy=(58, R_TEMP - BANDA_NORMAL), fontsize=8,
-                color=AZUL, ha="left", va="top")
-    ax.set_ylabel("Temperatura del pasillo frío  [°C]", fontsize=9, color=GRIS)
-    ax.set_xlabel("Tiempo  [min]", fontsize=9, color=GRIS)
+    ax.annotate("Límite recomendado ASHRAE = 27 °C", xy=(2, ASHRAE_MAX), fontsize=TAM_NOTA,
+                color=GRAFITO, ha="left", va="bottom")
+    ax.annotate("Banda de normalidad ±1 °C", xy=(58, R_TEMP - BANDA_NORMAL), fontsize=TAM_NOTA,
+                color=GRIS, ha="left", va="top")
+    rotulos(ax, "Temperatura del pasillo frío [°C]")
     ax.set_ylim(17.5, 28.5)
     estilo(ax)
-    fig.tight_layout()
-    fig.savefig(f"{ruta_base}/g1_temperatura.png", bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    guardar(fig, f"{ruta_base}/g1_temperatura.png")
 
-    # ---- Figura 2: senal de control ----
-    fig, ax = plt.subplots(figsize=(9.2, 2.9), dpi=200)
-    ax.fill_between(tmin, 0, r["u"], color=AGUA, alpha=0.13, lw=0)
-    ax.plot(tmin, r["u"], color=AGUA, lw=2.0, solid_capstyle="round")
-    ax.axhline(100, color=ROJO, lw=1.0, ls="-.")
-    ax.annotate("Saturación del actuador (100 %)", xy=(T_FINAL / 60.0 - 2, 100), fontsize=8,
-                color=ROJO, ha="right", va="bottom")
+    # ---- Figura 3: senal de control ----
+    fig, ax = plt.subplots(figsize=(9.2, 3.0), dpi=200)
+    ax.fill_between(tmin, 0, r["u"], color=FONDO, lw=0)
+    ax.plot(tmin, r["u"], color=GRAFITO, lw=1.8, solid_capstyle="round")
+    ax.axhline(100, color=GRAFITO, lw=1.0, ls="-.")
+    ax.annotate("Saturación del actuador (100 %)", xy=(2, 100), fontsize=TAM_NOTA,
+                color=GRAFITO, ha="left", va="bottom")
     marcar_eventos(ax)
-    ax.set_ylabel("Señal de control u  [% de capacidad]", fontsize=9, color=GRIS)
-    ax.set_xlabel("Tiempo  [min]", fontsize=9, color=GRIS)
+    rotulos(ax, "Señal de control u [%]")
     ax.set_ylim(0, 118)
     estilo(ax)
-    fig.tight_layout()
-    fig.savefig(f"{ruta_base}/g2_senal_control.png", bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    guardar(fig, f"{ruta_base}/g2_senal_control.png")
 
-    # ---- Figura 3: carga termica vs capacidad entregada ----
-    fig, ax = plt.subplots(figsize=(9.2, 3.3), dpi=200)
-    ax.plot(tmin, r["q_max"] / 1000.0, color=GRIS_TENUE, lw=1.4, ls="--",
+    # ---- Figura 4: carga termica vs capacidad entregada ----
+    fig, ax = plt.subplots(figsize=(9.2, 3.4), dpi=200)
+    ax.plot(tmin, r["q_max"] / 1000.0, color=GRIS_TENUE, lw=1.5, ls="--",
             label="Capacidad instalada disponible")
-    ax.plot(tmin, r["q_it"] / 1000.0, color=NARANJA, lw=1.6,
+    ax.plot(tmin, r["q_it"] / 1000.0, color=OCRE, lw=1.4,
             label="Carga térmica IT (carga del sistema)")
-    ax.plot(tmin, r["q_cool"] / 1000.0, color=AGUA, lw=2.0,
+    ax.plot(tmin, r["q_cool"] / 1000.0, color=GRAFITO, lw=1.8,
             label="Potencia frigorífica entregada")
     marcar_eventos(ax)
-    ax.set_ylabel("Potencia térmica  [kW]", fontsize=9, color=GRIS)
-    ax.set_xlabel("Tiempo  [min]", fontsize=9, color=GRIS)
-    ax.legend(fontsize=8, frameon=False, loc="upper center",
-              bbox_to_anchor=(0.5, -0.26), ncol=3, labelcolor=GRIS)
+    rotulos(ax, "Potencia térmica [kW]")
+    ax.legend(fontsize=TAM_NOTA, frameon=False, loc="upper center",
+              bbox_to_anchor=(0.5, -0.24), ncol=3, labelcolor=GRIS)
     estilo(ax)
-    fig.tight_layout()
-    fig.savefig(f"{ruta_base}/g3_carga.png", bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    guardar(fig, f"{ruta_base}/g3_carga.png")
 
-    # ---- Figura 4: senal de error ----
-    fig, ax = plt.subplots(figsize=(9.2, 2.9), dpi=200)
-    ax.axhspan(-BANDA_NORMAL, BANDA_NORMAL, color=AZUL, alpha=0.10, lw=0)
-    ax.axhline(0, color=GRIS, lw=1.0, ls="--")
-    ax.plot(tmin, r["error"], color=AZUL, lw=1.8, solid_capstyle="round")
+    # ---- Figura 5: senal de error ----
+    fig, ax = plt.subplots(figsize=(9.2, 3.0), dpi=200)
+    ax.axhspan(-BANDA_NORMAL, BANDA_NORMAL, color=BANDA, lw=0)
+    ax.axhline(0, color=GRIS_MEDIO, lw=1.0, ls="--")
+    ax.plot(tmin, r["error"], color=GRAFITO, lw=1.6, solid_capstyle="round")
     marcar_eventos(ax)
-    ax.annotate("Zona de normalidad  e(t) = ±1 °C  (±133 mV)", xy=(58, BANDA_NORMAL),
-                fontsize=8, color=AZUL, ha="left", va="bottom")
-    ax.set_ylabel("Señal de error  e(t)  [°C]", fontsize=9, color=GRIS)
-    ax.set_xlabel("Tiempo  [min]", fontsize=9, color=GRIS)
+    ax.annotate("Zona de normalidad e(t) = ±1 °C (±133 mV)", xy=(58, BANDA_NORMAL),
+                fontsize=TAM_NOTA, color=GRIS, ha="left", va="bottom")
+    rotulos(ax, "Señal de error e(t) [°C]")
     ax.set_ylim(-6.2, 3.2)
     estilo(ax)
-    fig.tight_layout()
-    fig.savefig(f"{ruta_base}/g4_error.png", bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    guardar(fig, f"{ruta_base}/g4_error.png")
 
 
 def graficar_comparacion(r_pi, r_p, ruta_base):
     """Justificacion de la ley de control: P deja error en estado estable, PI no."""
     tmin = r_pi["t"] / 60.0
-    fig, ax = plt.subplots(figsize=(9.2, 3.4), dpi=200)
-    ax.axhspan(R_TEMP - BANDA_NORMAL, R_TEMP + BANDA_NORMAL, color=AZUL, alpha=0.10, lw=0)
-    ax.axhline(R_TEMP, color=GRIS, lw=1.2, ls="--")
-    ax.plot(tmin, r_p["temp"], color=NARANJA, lw=1.8,
-            label="Solo Proporcional (P)")
-    ax.plot(tmin, r_pi["temp"], color=AZUL, lw=2.0,
-            label="Proporcional + Integral (PI)")
+    fig, ax = plt.subplots(figsize=(9.2, 3.5), dpi=200)
+    ax.axhspan(R_TEMP - BANDA_NORMAL, R_TEMP + BANDA_NORMAL, color=BANDA, lw=0)
+    ax.axhline(R_TEMP, color=GRIS_MEDIO, lw=1.1, ls="--")
+    ax.plot(tmin, r_p["temp"], color=OCRE, lw=1.7, label="Solo Proporcional (P)")
+    ax.plot(tmin, r_pi["temp"], color=GRAFITO, lw=1.9, label="Proporcional + Integral (PI)")
     marcar_eventos(ax)
-    ax.annotate("Consigna R = 22 °C", xy=(T_FINAL / 60.0 - 2, R_TEMP), fontsize=8,
+    ax.annotate("Consigna R = 22 °C", xy=(T_FINAL / 60.0 - 2, R_TEMP), fontsize=TAM_NOTA,
                 color=GRIS, ha="right", va="bottom")
-    ax.set_ylabel("Temperatura del pasillo frío  [°C]", fontsize=9, color=GRIS)
-    ax.set_xlabel("Tiempo  [min]", fontsize=9, color=GRIS)
+    rotulos(ax, "Temperatura del pasillo frío [°C]")
     # El limite superior se ajusta al pico del control P para no recortarlo.
     ax.set_ylim(19.5, max(31.5, float(np.max(r_p["temp"])) + 0.8))
-    ax.legend(fontsize=8, frameon=False, loc="upper center",
-              bbox_to_anchor=(0.5, -0.24), ncol=2, labelcolor=GRIS)
+    ax.legend(fontsize=TAM_NOTA, frameon=False, loc="upper center",
+              bbox_to_anchor=(0.5, -0.22), ncol=2, labelcolor=GRIS)
     estilo(ax)
-    fig.tight_layout()
-    fig.savefig(f"{ruta_base}/g5_comparacion_p_pi.png", bbox_inches="tight",
-                facecolor="white")
-    plt.close(fig)
+    guardar(fig, f"{ruta_base}/g5_comparacion_p_pi.png")
 
 
 # ----------------------------------------------------------------------------
@@ -406,14 +412,14 @@ def tiempo_real(r, velocidad=120.0):
         pass
 
     # Fondo fijo: bandas, consigna, limites y eventos
-    ax_t.axhspan(ASHRAE_MIN, ASHRAE_MAX, color=AGUA, alpha=0.07, lw=0)
-    ax_t.axhspan(R_TEMP - BANDA_NORMAL, R_TEMP + BANDA_NORMAL, color=AZUL, alpha=0.10, lw=0)
-    ax_t.axhline(R_TEMP, color=GRIS, lw=1.2, ls="--")
-    ax_t.axhline(ASHRAE_MAX, color=ROJO, lw=1.0, ls="-.")
+    ax_t.axhspan(ASHRAE_MIN, ASHRAE_MAX, color=FONDO, lw=0)
+    ax_t.axhspan(R_TEMP - BANDA_NORMAL, R_TEMP + BANDA_NORMAL, color=BANDA, lw=0)
+    ax_t.axhline(R_TEMP, color=GRIS_MEDIO, lw=1.1, ls="--")
+    ax_t.axhline(ASHRAE_MAX, color=GRAFITO, lw=1.0, ls="-.")
     ax_t.set_ylim(17.5, 28.5)
     ax_t.set_ylabel("Temperatura [°C]", fontsize=9, color=GRIS)
 
-    ax_u.axhline(100, color=ROJO, lw=1.0, ls="-.")
+    ax_u.axhline(100, color=GRAFITO, lw=1.0, ls="-.")
     ax_u.set_ylim(0, 118)
     ax_u.set_ylabel("u [% capacidad]", fontsize=9, color=GRIS)
 
@@ -426,11 +432,11 @@ def tiempo_real(r, velocidad=120.0):
         estilo(ax)
         marcar_eventos(ax)
 
-    l_t, = ax_t.plot([], [], color=AZUL, lw=2.0)
-    l_u, = ax_u.plot([], [], color=AGUA, lw=2.0)
+    l_t, = ax_t.plot([], [], color=GRAFITO, lw=2.0)
+    l_u, = ax_u.plot([], [], color=GRAFITO, lw=2.0)
     l_qmax, = ax_q.plot([], [], color=GRIS_TENUE, lw=1.4, ls="--", label="Capacidad disponible")
-    l_qit, = ax_q.plot([], [], color=NARANJA, lw=1.4, label="Carga térmica IT")
-    l_qc, = ax_q.plot([], [], color=AGUA, lw=2.0, label="Potencia frigorífica")
+    l_qit, = ax_q.plot([], [], color=OCRE, lw=1.4, label="Carga térmica IT")
+    l_qc, = ax_q.plot([], [], color=GRAFITO, lw=2.0, label="Potencia frigorífica")
     ax_q.legend(fontsize=8, frameon=False, loc="lower left", ncol=3, labelcolor=GRIS)
     panel = ax_t.text(0.01, 0.04, "", transform=ax_t.transAxes, fontsize=8.5,
                       family="monospace", color=GRIS, va="bottom",
