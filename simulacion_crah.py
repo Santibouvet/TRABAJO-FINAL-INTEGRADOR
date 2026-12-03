@@ -44,7 +44,7 @@ DT = 1.0               # Paso de integracion de la planta [s]
 # --- Planta termica ---
 C_TERM = 2.4e6         # Capacidad termica efectiva de la sala [J/C] (aire + racks + estructura)
 UA = 2.0e3             # Conductancia hacia el resto del edificio [W/C]
-Q_IT_NOM = 160e3       # Carga termica IT nominal [W] = 20 racks x 8 kW
+Q_IT_NOM = 160e3       # Calor disipado por la carga (20 racks x 8 kW) [W]
 Q_COOL_MAX = 270e3     # Capacidad frigorifica activa [W] = 3 CRAH x 90 kW (+1 en reserva N+1)
 T_AMB_NOM = 25.0       # Temperatura del entorno de la sala (recintos contiguos) [C]
 T_INICIAL = 26.5       # Temperatura inicial de la sala [C]
@@ -136,7 +136,7 @@ def perturbaciones(t, t_conmutacion=T_CONMUTACION_N1, d_puerta=D_PUERTA):
         t_amb = T_AMB_NOM + 13.0 * avance
         factor_capacidad = 1.0 - 0.12 * avance
 
-    # (b) INTERNA - Alta de un rack nuevo: escalon permanente de +15 kW de carga IT.
+    # (b) INTERNA - Alta de un rack nuevo: escalon permanente de +15 kW de calor disipado.
     if t >= T_ALTA_RACK:
         q_extra += 15e3
 
@@ -199,7 +199,7 @@ def simular(semilla=7, con_integral=True, anti_windup=True, t_conmutacion_n1=T_C
         t = tiempo[k]
         t_amb, q_extra, q_max = perturbaciones(t, t_conmutacion_n1, d_puerta)
 
-        # Carga IT: nominal + perturbaciones + fluctuacion del uso de CPU (sigma = 2.5 %)
+        # Calor disipado por los racks: nominal + perturbaciones + fluctuacion del uso de CPU (sigma = 2.5 %)
         eta = rho * eta + np.sqrt(1.0 - rho ** 2) * rng.standard_normal()
         q_it = (Q_IT_NOM + q_extra) * (1.0 + 0.025 * eta)
         carga_it[k] = q_it
@@ -259,7 +259,7 @@ def simular(semilla=7, con_integral=True, anti_windup=True, t_conmutacion_n1=T_C
 
 # Paleta sobria en grises (grafito) con un unico acento ocre.
 GRAFITO = "#3b3b3b"     # variable principal: temperatura, senal de control, potencia frigorifica
-OCRE = "#b07d2b"        # acento: carga termica y control P en la comparacion
+OCRE = "#b07d2b"        # acento: calor disipado por la carga y control P en la comparacion
 GRIS = "#5f5f5f"        # textos y rotulos
 GRIS_MEDIO = "#8c8c8c"  # referencia (consigna)
 GRIS_TENUE = "#c8c8c8"  # ejes, grilla, eventos y capacidad disponible
@@ -349,12 +349,12 @@ def graficar(r, ruta_base):
     estilo(ax)
     guardar(fig, f"{ruta_base}/g2_senal_control.png")
 
-    # ---- Figura 4: carga termica vs capacidad entregada ----
+    # ---- Figura 4: calor disipado por la carga vs capacidad entregada ----
     fig, ax = plt.subplots(figsize=(9.2, 3.4), dpi=200)
     ax.plot(tmin, r["q_max"] / 1000.0, color=GRIS_TENUE, lw=1.5, ls="--",
             label="Capacidad instalada disponible")
     ax.plot(tmin, r["q_it"] / 1000.0, color=OCRE, lw=1.4,
-            label="Carga térmica IT (carga del sistema)")
+            label="Calor disipado por los racks y perturbaciones")
     ax.plot(tmin, r["q_cool"] / 1000.0, color=GRAFITO, lw=1.8,
             label="Potencia frigorífica entregada")
     marcar_eventos(ax)
@@ -444,7 +444,7 @@ def tiempo_real(r, velocidad=120.0):
     l_t, = ax_t.plot([], [], color=GRAFITO, lw=2.0)
     l_u, = ax_u.plot([], [], color=GRAFITO, lw=2.0)
     l_qmax, = ax_q.plot([], [], color=GRIS_TENUE, lw=1.4, ls="--", label="Capacidad disponible")
-    l_qit, = ax_q.plot([], [], color=OCRE, lw=1.4, label="Carga térmica IT")
+    l_qit, = ax_q.plot([], [], color=OCRE, lw=1.4, label="Calor de los racks y perturbaciones")
     l_qc, = ax_q.plot([], [], color=GRAFITO, lw=2.0, label="Potencia frigorífica")
     ax_q.legend(fontsize=8, frameon=False, loc="lower left", ncol=3, labelcolor=GRIS)
     panel = ax_t.text(0.01, 0.04, "", transform=ax_t.transAxes, fontsize=8.5,
@@ -609,7 +609,7 @@ def interactivo(kp=KP, ki=KI, k_planta=K_PLANTA, consigna=R_TEMP, velocidad=300.
     ax_t.set_title("1. Variable controlada: temperatura del pasillo frío θo(t)", pad=16, **titulo)
     ax_u.set_title("2. Variable manipulada: señal de control u(t), en % de la capacidad "
                    "frigorífica", pad=6, **titulo)
-    ax_q.set_title("3. Balance térmico: calor que genera la carga IT frente al calor que "
+    ax_q.set_title("3. Balance térmico: calor que disipan los racks frente al calor que "
                    "extraen los CRAH", pad=6, **titulo)
     ax_t.axhspan(ASHRAE_MIN, ASHRAE_MAX, color=FONDO, lw=0)
     ax_t.axhline(ASHRAE_MAX, color=GRAFITO, lw=1.0, ls="-.")
@@ -662,7 +662,7 @@ def interactivo(kp=KP, ki=KI, k_planta=K_PLANTA, consigna=R_TEMP, velocidad=300.
                 fontsize=8, frameon=False, loc="upper right", ncol=2, labelcolor=GRIS)
     l_u, = ax_u.plot([], [], color=GRAFITO, lw=1.8)
     l_qmax, = ax_q.plot([], [], color=GRIS_TENUE, lw=1.4, ls="--", label="Capacidad disponible")
-    l_qit, = ax_q.plot([], [], color=OCRE, lw=1.3, label="Carga térmica IT")
+    l_qit, = ax_q.plot([], [], color=OCRE, lw=1.3, label="Calor de los racks y perturbaciones")
     l_qc, = ax_q.plot([], [], color=GRAFITO, lw=1.8, label="Potencia frigorífica")
     ax_q.legend(fontsize=8, frameon=False, loc="lower left", ncol=3, labelcolor=GRIS)
     reiniciar_graficos()

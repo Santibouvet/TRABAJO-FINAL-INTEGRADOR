@@ -53,7 +53,7 @@ La ventana tiene tres gráficos, que comparten el eje de tiempo:
 
 1. **Variable controlada**: temperatura del pasillo frío θo(t), con la consigna, la banda de normalidad de ±1 °C y el límite ASHRAE de 27 °C.
 2. **Variable manipulada**: señal de control u(t), en % de la capacidad frigorífica. En 100 % el actuador está saturado.
-3. **Balance térmico**: el calor que genera la carga IT frente al calor que extraen los CRAH, junto con la capacidad disponible.
+3. **Balance térmico**: el calor que disipan los racks frente al calor que extraen los CRAH, junto con la capacidad disponible.
 
 Por defecto avanza 300 s simulados por cada segundo real, de modo que el ensayo de 4 h dura unos 48 s. Al completar las 4 h la simulación se pausa sola; con **Continuar** sigue otro tramo de 4 h.
 
@@ -69,7 +69,7 @@ El panel de la ventana muestra la temperatura, el error, la señal de control y 
 | `g0_diagrama_bloques.png` | Diagrama de bloques del lazo. |
 | `g1_temperatura.png` | Variable controlada: temperatura del pasillo frío. |
 | `g2_senal_control.png` | Variable manipulada: señal de control u(t). |
-| `g3_carga.png` | Carga térmica, potencia frigorífica entregada y capacidad disponible. |
+| `g3_carga.png` | Calor disipado por la carga, potencia frigorífica entregada y capacidad disponible. |
 | `g4_error.png` | Señal de error e(t). |
 | `g5_comparacion_p_pi.png` | Comparación entre control proporcional puro y proporcional-integral. |
 
