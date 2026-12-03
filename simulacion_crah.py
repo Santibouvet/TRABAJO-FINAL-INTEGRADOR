@@ -1,10 +1,10 @@
 """
-Trabajo Practico Integrador - Teoria de Control (K-4011) - UTN FRBA
+Trabajo Final Integrador - Teoria de Control (K4572) - UTN FRBA
 Sistema de control de lazo cerrado para la climatizacion de una sala de servidores.
 
 Simula:
   - Planta termica de primer orden (sala + racks + masa termica).
-  - Controlador PI digital de accion inversa con anti-windup.
+  - Controlador PI de accion inversa con anti-windup, ejecutado en cada ciclo de scan.
   - Cadena de medicion PT100 + transmisor 4-20 mA + shunt 250 ohm + ADC de 10 bits.
   - Actuador: CRAH con ventiladores EC comandados por senal 0-10 V.
   - Perturbaciones: ola de calor, alta de un rack, apertura de puerta, falla de un CRAH.
@@ -17,13 +17,17 @@ Uso:
                                                     graficos que se actualizan en vivo
   python simulacion_crah.py --tiempo-real --velocidad 60
                                                  -> 60 s simulados por cada segundo real
+  python simulacion_crah.py --interactivo        -> simulacion en linea: iniciar, pausar,
+                                                    continuar y reiniciar; modificar K, Kp,
+                                                    Ki y la consigna durante la ejecucion;
+                                                    disparar perturbaciones a mano
 """
 
 import sys
 import argparse
 import numpy as np
 import matplotlib
-if "--tiempo-real" not in sys.argv:
+if "--tiempo-real" not in sys.argv and "--interactivo" not in sys.argv:
     matplotlib.use("Agg")   # sin ventana: solo se generan archivos PNG
 import matplotlib.pyplot as plt
 
@@ -114,7 +118,10 @@ T_FALLA_CRAH = 11400.0  # 190 min
 T_CONMUTACION_N1 = 300.0  # Tiempo hasta que entra en servicio la unidad de reserva N+1 [s]
 
 
-def perturbaciones(t, t_conmutacion=T_CONMUTACION_N1):
+D_PUERTA = 90.0           # Duracion de la apertura de puerta [s]
+
+
+def perturbaciones(t, t_conmutacion=T_CONMUTACION_N1, d_puerta=D_PUERTA):
     """Devuelve (T_amb, Q_extra_IT, Q_cool_max_disponible) para el instante t [s]."""
     t_amb = T_AMB_NOM
     q_extra = 0.0
@@ -134,7 +141,7 @@ def perturbaciones(t, t_conmutacion=T_CONMUTACION_N1):
         q_extra += 15e3
 
     # (c) EXTERNA - Apertura de la puerta de la sala durante 90 s: infiltracion de +25 kW.
-    if T_PUERTA <= t < T_PUERTA + 90.0:
+    if T_PUERTA <= t < T_PUERTA + d_puerta:
         q_extra += 25e3
 
     # (d) INTERNA - Falla de 1 de los 3 CRAH hasta que arranca la unidad redundante N+1
@@ -150,7 +157,8 @@ def perturbaciones(t, t_conmutacion=T_CONMUTACION_N1):
 # 3. LAZO DE CONTROL
 # ----------------------------------------------------------------------------
 
-def simular(semilla=7, con_integral=True, anti_windup=True, t_conmutacion_n1=T_CONMUTACION_N1):
+def simular(semilla=7, con_integral=True, anti_windup=True, t_conmutacion_n1=T_CONMUTACION_N1,
+            d_puerta=D_PUERTA):
     """Simula el ensayo completo.
 
     con_integral=False -> controlador solo Proporcional, con una polarizacion fija (bias)
@@ -189,7 +197,7 @@ def simular(semilla=7, con_integral=True, anti_windup=True, t_conmutacion_n1=T_C
 
     for k in range(n):
         t = tiempo[k]
-        t_amb, q_extra, q_max = perturbaciones(t, t_conmutacion_n1)
+        t_amb, q_extra, q_max = perturbaciones(t, t_conmutacion_n1, d_puerta)
 
         # Carga IT: nominal + perturbaciones + fluctuacion del uso de CPU (sigma = 2.5 %)
         eta = rho * eta + np.sqrt(1.0 - rho ** 2) * rng.standard_normal()
@@ -404,6 +412,7 @@ def tiempo_real(r, velocidad=120.0):
     import time
     from matplotlib.animation import FuncAnimation
 
+    plt.rcParams["font.family"] = "DejaVu Sans"   # ver la nota en interactivo()
     tmin = r["t"] / 60.0
     fig, (ax_t, ax_u, ax_q) = plt.subplots(3, 1, figsize=(10, 8.2), sharex=True)
     try:
@@ -479,7 +488,341 @@ def tiempo_real(r, velocidad=120.0):
 
 
 # ----------------------------------------------------------------------------
-# 6. MAIN
+# 6. MODO INTERACTIVO (simulacion en linea)
+# ----------------------------------------------------------------------------
+
+class LazoEnVivo:
+    """Mismo modelo que simular(), pero avanzado paso a paso, de modo que la ganancia de
+    la planta K, las ganancias del controlador Kp y Ki y la consigna pueden modificarse
+    mientras la simulacion corre, y las perturbaciones pueden dispararse a mano.
+
+    K se modifica a traves de la capacidad frigorifica instalada, porque K = Qmax/(100*UA).
+    """
+
+    def __init__(self, kp=KP, ki=KI, k_planta=K_PLANTA, consigna=R_TEMP, semilla=7,
+                 escenario=True):
+        self.kp, self.ki, self.k_planta, self.consigna = kp, ki, k_planta, consigna
+        self.semilla, self.escenario = semilla, escenario
+        self.reiniciar()
+
+    def reiniciar(self):
+        self.rng = np.random.default_rng(self.semilla)
+        self.rho = np.exp(-DT / 200.0)
+        self.eta = 0.0
+        self.t = 0.0
+        self.temp = T_INICIAL
+        self.t_med = T_INICIAL
+        self.e = self.consigna - T_INICIAL
+        q_cap = self.k_planta * 100.0 * UA
+        self.integral = float(np.clip(100.0 * (Q_IT_NOM + UA * (T_AMB_NOM - self.consigna)) / q_cap,
+                                      U_MIN, U_MAX))
+        self.u = self.integral
+        self.eventos = ([("ola", T_OLA_CALOR), ("rack", T_ALTA_RACK), ("puerta", T_PUERTA),
+                         ("falla", T_FALLA_CRAH)] if self.escenario else [])
+        self.hist = {c: [] for c in ("t", "temp", "u", "e", "q_it", "q_cool", "q_max")}
+
+    def agregar_evento(self, tipo):
+        """Dispara una perturbacion en el instante actual."""
+        self.eventos.append((tipo, self.t))
+        return self.t
+
+    def _perturbaciones(self, t):
+        t_amb, q_extra, factor, unidades = T_AMB_NOM, 0.0, 1.0, 3
+        for tipo, t0 in self.eventos:
+            if t < t0:
+                continue
+            if tipo == "ola":
+                avance = min(1.0, (t - t0) / 600.0)
+                t_amb = max(t_amb, T_AMB_NOM + 13.0 * avance)
+                factor = min(factor, 1.0 - 0.12 * avance)
+            elif tipo == "rack":
+                q_extra += 15e3
+            elif tipo == "puerta" and t < t0 + D_PUERTA:
+                q_extra += 25e3
+            elif tipo == "falla" and t < t0 + T_CONMUTACION_N1:
+                unidades -= 1
+        q_cap = self.k_planta * 100.0 * UA
+        return t_amb, q_extra, q_cap * factor * max(unidades, 0) / 3.0
+
+    def paso(self):
+        """Avanza un paso de integracion DT. Devuelve la linea del tablero si hubo scan."""
+        t = self.t
+        t_amb, q_extra, q_max = self._perturbaciones(t)
+        self.eta = self.rho * self.eta + np.sqrt(1.0 - self.rho ** 2) * self.rng.standard_normal()
+        q_it = (Q_IT_NOM + q_extra) * (1.0 + 0.025 * self.eta)
+
+        linea = None
+        if abs(t % TS) < DT / 2.0:
+            t_sensada = self.temp + SIGMA_SENSOR * self.rng.standard_normal()
+            _, v_adc = cuantizar(temp_a_volt(t_sensada))
+            self.t_med = volt_a_temp(v_adc)
+            self.e = self.consigna - self.t_med
+            u_p = -self.kp * self.e
+            integral_tent = self.integral - self.ki * self.e * TS
+            if U_MIN <= u_p + integral_tent <= U_MAX:      # anti-windup por clamping
+                self.integral = integral_tent
+            self.u = float(np.clip(u_p + self.integral, U_MIN, U_MAX))
+            linea = (f"t={int(t):5d}s | T={self.temp:6.2f}C | e={self.e:+6.2f}C | "
+                     f"u={self.u:6.2f}% | Qcool={self.u / 100.0 * q_max / 1000:6.1f}kW | "
+                     f"Kp={self.kp:5.2f} Ki={self.ki:.5f} K={self.k_planta:4.2f} | "
+                     f"{zona(abs(self.e), self.t_med)}")
+
+        q_cool = self.u / 100.0 * q_max
+        for clave, valor in (("t", t), ("temp", self.temp), ("u", self.u), ("e", self.e),
+                             ("q_it", q_it), ("q_cool", q_cool), ("q_max", q_max)):
+            self.hist[clave].append(valor)
+
+        self.temp += (q_it + UA * (t_amb - self.temp) - q_cool) / C_TERM * DT
+        self.t += DT
+        return linea
+
+    def polos(self):
+        """Polos del lazo cerrado continuo con los parametros actuales."""
+        return np.roots([TAU, 1.0 + self.k_planta * self.kp, self.k_planta * self.ki])
+
+
+def interactivo(kp=KP, ki=KI, k_planta=K_PLANTA, consigna=R_TEMP, velocidad=300.0,
+                escenario=True):
+    from matplotlib.animation import FuncAnimation
+    from matplotlib.widgets import Slider, Button, CheckButtons
+
+    # En pantalla, Calibri se dibuja con los mapas de bits incrustados de la fuente en
+    # algunos tamanos, y matplotlib los muestra vacios. La ventana usa DejaVu Sans.
+    plt.rcParams["font.family"] = "DejaVu Sans"
+    lazo = LazoEnVivo(kp, ki, k_planta, consigna, escenario=escenario)
+    estado = {"corriendo": False, "velocidad": velocidad, "fin": T_FINAL}
+
+    fig = plt.figure(figsize=(14, 8.4))
+    try:
+        fig.canvas.manager.set_window_title("Sala de servidores - simulacion interactiva del lazo")
+    except AttributeError:
+        pass
+    ax_t = fig.add_axes([0.06, 0.585, 0.60, 0.33])
+    ax_u = fig.add_axes([0.06, 0.335, 0.60, 0.18], sharex=ax_t)
+    ax_q = fig.add_axes([0.06, 0.075, 0.60, 0.19], sharex=ax_t)
+
+    for ax in (ax_t, ax_u, ax_q):
+        estilo(ax)
+    for ax in (ax_t, ax_u):
+        ax.tick_params(labelbottom=False)
+    titulo = dict(loc="left", fontsize=10.5, color=GRAFITO, fontweight="bold")
+    ax_t.set_title("1. Variable controlada: temperatura del pasillo frío θo(t)", pad=16, **titulo)
+    ax_u.set_title("2. Variable manipulada: señal de control u(t), en % de la capacidad "
+                   "frigorífica", pad=6, **titulo)
+    ax_q.set_title("3. Balance térmico: calor que genera la carga IT frente al calor que "
+                   "extraen los CRAH", pad=6, **titulo)
+    ax_t.axhspan(ASHRAE_MIN, ASHRAE_MAX, color=FONDO, lw=0)
+    ax_t.axhline(ASHRAE_MAX, color=GRAFITO, lw=1.0, ls="-.")
+    ax_t.set_ylim(17.5, 30.5)
+    ax_t.set_ylabel("Temperatura [°C]", fontsize=9, color=GRIS)
+    ax_u.axhline(100, color=GRAFITO, lw=1.0, ls="-.")
+    ax_u.annotate("100 % = actuador saturado", xy=(0.005, 101), xycoords=("axes fraction", "data"),
+                  fontsize=8, color=GRIS, va="bottom")
+    ax_u.set_ylim(0, 118)
+    ax_u.set_ylabel("u [%]", fontsize=9, color=GRIS)
+    ax_q.set_ylim(0, 300)
+    ax_q.set_ylabel("Potencia [kW]", fontsize=9, color=GRIS)
+    ax_q.set_xlabel("Tiempo simulado [min]", fontsize=9, color=GRIS)
+
+    graf = {}
+
+    def dibujar_consigna():
+        for clave in ("banda", "consigna"):
+            if clave in graf:
+                graf[clave].remove()
+        graf["banda"] = ax_t.axhspan(lazo.consigna - BANDA_NORMAL, lazo.consigna + BANDA_NORMAL,
+                                     color=BANDA, lw=0, zorder=1.2)
+        graf["consigna"] = ax_t.axhline(lazo.consigna, color=GRIS_MEDIO, lw=1.1, ls="--")
+
+    marcas = []
+
+    def marcar(t0, tipo):
+        nombres = {"ola": "Ola de calor", "rack": "Alta de rack", "puerta": "Puerta",
+                   "falla": "Falla CRAH"}
+        for ax in (ax_t, ax_u, ax_q):
+            marcas.append(ax.axvline(t0 / 60.0, color=GRIS_TENUE, lw=1, ls=":", zorder=0))
+        marcas.append(ax_t.annotate(nombres[tipo], xy=(t0 / 60.0, 1.01),
+                                    xycoords=("data", "axes fraction"), fontsize=8,
+                                    color=GRIS, ha="center", va="bottom"))
+
+    def reiniciar_graficos():
+        for m in marcas:
+            m.remove()
+        marcas.clear()
+        for tipo, t0 in lazo.eventos:
+            marcar(t0, tipo)
+        dibujar_consigna()
+
+    l_t, = ax_t.plot([], [], color=GRAFITO, lw=1.8, label="Temperatura de la sala")
+    from matplotlib.patches import Patch
+    from matplotlib.lines import Line2D
+    ax_t.legend(handles=[l_t, Line2D([], [], color=GRIS_MEDIO, lw=1.1, ls="--", label="Consigna"),
+                         Patch(color=BANDA, label="Banda de normalidad ±1 °C"),
+                         Line2D([], [], color=GRAFITO, lw=1.0, ls="-.", label="Límite ASHRAE 27 °C")],
+                fontsize=8, frameon=False, loc="upper right", ncol=2, labelcolor=GRIS)
+    l_u, = ax_u.plot([], [], color=GRAFITO, lw=1.8)
+    l_qmax, = ax_q.plot([], [], color=GRIS_TENUE, lw=1.4, ls="--", label="Capacidad disponible")
+    l_qit, = ax_q.plot([], [], color=OCRE, lw=1.3, label="Carga térmica IT")
+    l_qc, = ax_q.plot([], [], color=GRAFITO, lw=1.8, label="Potencia frigorífica")
+    ax_q.legend(fontsize=8, frameon=False, loc="lower left", ncol=3, labelcolor=GRIS)
+    reiniciar_graficos()
+
+    panel = fig.text(0.70, 0.945, "", fontsize=9, family="monospace", color=GRAFITO, va="top",
+                     bbox=dict(facecolor="white", edgecolor=GRIS_TENUE))
+
+    # --- Controles deslizantes: se aplican en el momento, sin detener la simulacion ---
+    def deslizador(y, etiqueta, vmin, vmax, vinit, fmt):
+        ax_s = fig.add_axes([0.76, y, 0.17, 0.025])
+        return Slider(ax_s, etiqueta, vmin, vmax, valinit=vinit, valfmt=fmt, color=GRIS_MEDIO)
+
+    s_kp = deslizador(0.64, "Kp [%/°C]", 0.0, 12.0, kp, "%.2f")
+    s_ki = deslizador(0.60, "Ki [%/(°C·s)]", 0.0, 0.03, ki, "%.5f")
+    s_k = deslizador(0.56, "K planta [°C/%]", 0.5, 2.5, k_planta, "%.2f")
+    s_r = deslizador(0.52, "Consigna [°C]", 18.0, 27.0, consigna, "%.1f")
+    s_v = deslizador(0.48, "Velocidad [s/s]", 30.0, 1200.0, velocidad, "%.0f")
+
+    def al_cambiar(_):
+        lazo.kp, lazo.ki, lazo.k_planta = s_kp.val, s_ki.val, s_k.val
+        if abs(s_r.val - lazo.consigna) > 1e-9:
+            lazo.consigna = s_r.val
+            dibujar_consigna()
+        estado["velocidad"] = s_v.val
+        refrescar_panel()
+
+    for s in (s_kp, s_ki, s_k, s_r, s_v):
+        s.on_changed(al_cambiar)
+
+    # --- Botones: iniciar / pausar / continuar, reiniciar y perturbaciones ---
+    def boton(x, y, w, texto):
+        return Button(fig.add_axes([x, y, w, 0.045]), texto, color="#f0f0f0", hovercolor="#dcdcdc")
+
+    b_marcha = boton(0.70, 0.37, 0.12, "Iniciar")
+    b_reinicio = boton(0.835, 0.37, 0.12, "Reiniciar")
+    fig.text(0.70, 0.335, "Perturbaciones (se disparan en el instante actual)", fontsize=8.5,
+             color=GRIS)
+    b_ola = boton(0.70, 0.27, 0.12, "Ola de calor")
+    b_rack = boton(0.835, 0.27, 0.12, "Alta de rack")
+    b_puerta = boton(0.70, 0.21, 0.12, "Abrir puerta")
+    b_falla = boton(0.835, 0.21, 0.12, "Falla de CRAH")
+    ax_chk = fig.add_axes([0.70, 0.11, 0.255, 0.06])
+    ax_chk.set_frame_on(False)
+    chk = CheckButtons(ax_chk, ["Escenario del informe (al reiniciar)"], [escenario])
+
+    def marcha(_):
+        estado["corriendo"] = not estado["corriendo"]
+        b_marcha.label.set_text("Pausar" if estado["corriendo"] else "Continuar")
+        refrescar_panel()
+
+    def reinicio(_):
+        estado["corriendo"] = False
+        b_marcha.label.set_text("Iniciar")
+        lazo.escenario = chk.get_status()[0]
+        lazo.reiniciar()
+        estado["fin"] = T_FINAL
+        for clave in ("tmin", "tmax", "qtop"):
+            estado.pop(clave, None)
+        reiniciar_graficos()
+        actualizar_lineas()
+        refrescar_panel()
+        print("\n--- Simulacion reiniciada ---")
+
+    def disparar(tipo):
+        def _(_evento):
+            t0 = lazo.agregar_evento(tipo)
+            marcar(t0, tipo)
+            print(f"--- Perturbacion manual: {tipo} en t = {t0:.0f} s ---")
+        return _
+
+    b_marcha.on_clicked(marcha)
+    b_reinicio.on_clicked(reinicio)
+    b_ola.on_clicked(disparar("ola"))
+    b_rack.on_clicked(disparar("rack"))
+    b_puerta.on_clicked(disparar("puerta"))
+    b_falla.on_clicked(disparar("falla"))
+    # Referencias a los controles: sin ellas, matplotlib los descarta y dejan de responder.
+    fig._controles = (s_kp, s_ki, s_k, s_r, s_v, b_marcha, b_reinicio, b_ola, b_rack,
+                      b_puerta, b_falla, chk)
+
+    def refrescar_panel():
+        p = lazo.polos()
+        if lazo.ki > 0:
+            sigma = -np.max(p.real)
+            wn = np.sqrt(lazo.k_planta * lazo.ki / TAU)
+            zeta = (1.0 + lazo.k_planta * lazo.kp) / (2.0 * np.sqrt(TAU * lazo.k_planta * lazo.ki))
+            dinamica = f"zeta = {zeta:4.2f}   tau_dom = {1.0 / sigma:5.0f} s"
+            ti = f"Ti = {lazo.kp / lazo.ki:6.0f} s" if lazo.kp > 0 else "Ti = -"
+        else:
+            dinamica = "sin accion integral: error permanente"
+            ti = "Ti = inf"
+        situacion = "EN MARCHA" if estado["corriendo"] else "DETENIDA"
+        panel.set_text(
+            f"{situacion}   t = {lazo.t / 60.0:6.1f} min\n"
+            f"T = {lazo.temp:5.2f} °C   e = {lazo.e:+5.2f} °C   u = {lazo.u:5.1f} %\n"
+            f"{zona(abs(lazo.e), lazo.t_med)}\n"
+            f"Kp = {lazo.kp:4.2f}  Ki = {lazo.ki:.5f}  {ti}\n"
+            f"K = {lazo.k_planta:4.2f} °C/%  (Qmax = {lazo.k_planta * 100 * UA / 1000:4.0f} kW)\n"
+            f"{dinamica}")
+
+    def actualizar_lineas():
+        h = lazo.hist
+        c = 10   # se dibuja un punto cada 10 s simulados: la ventana se redibuja mas rapido
+        tmin = np.asarray(h["t"][::c]) / 60.0
+        l_t.set_data(tmin, h["temp"][::c])
+        l_u.set_data(tmin, h["u"][::c])
+        l_qmax.set_data(tmin, np.asarray(h["q_max"][::c]) / 1000.0)
+        l_qit.set_data(tmin, np.asarray(h["q_it"][::c]) / 1000.0)
+        l_qc.set_data(tmin, np.asarray(h["q_cool"][::c]) / 1000.0)
+        ax_t.set_xlim(0, max(T_FINAL, lazo.t) / 60.0)
+        if h["temp"]:
+            estado["tmin"] = min(estado.get("tmin", 17.5), h["temp"][-1] - 0.5)
+            estado["tmax"] = max(estado.get("tmax", 30.5), h["temp"][-1] + 0.5)
+            ax_t.set_ylim(estado["tmin"], estado["tmax"])
+            estado["qtop"] = max(estado.get("qtop", 300.0),
+                                 1.1 * max(h["q_max"][-1], h["q_it"][-1]) / 1000.0)
+            ax_q.set_ylim(0, estado["qtop"])
+
+    INTERVALO = 0.05   # segundos reales entre cuadros
+
+    import time
+
+    def cuadro(_):
+        ahora = time.perf_counter()
+        # El avance se calcula con el tiempo real transcurrido, de modo que la velocidad
+        # elegida se respeta aunque el redibujado de la ventana demore.
+        transcurrido = min(ahora - estado.get("ultimo", ahora), 0.5)
+        estado["ultimo"] = ahora
+        if estado["corriendo"]:
+            estado["resto"] = estado.get("resto", 0.0) + estado["velocidad"] * transcurrido
+            pasos = int(estado["resto"] / DT)
+            estado["resto"] -= pasos * DT
+            for _ in range(pasos):
+                linea = lazo.paso()
+                if linea:
+                    print(linea)
+                if lazo.t >= estado["fin"]:
+                    # Fin del ensayo de 4 h: se pausa. "Continuar" sigue en otro tramo de 4 h.
+                    estado["corriendo"] = False
+                    estado["fin"] += T_FINAL
+                    b_marcha.label.set_text("Continuar")
+                    print()
+                    print(f"--- Fin del tramo: t = {lazo.t / 60:.0f} min. Simulacion en pausa ---")
+                    break
+            actualizar_lineas()
+            refrescar_panel()
+        return ()
+
+    refrescar_panel()
+    print("Simulacion interactiva. Usar los botones de la ventana para iniciar, pausar, "
+          "continuar y reiniciar;\nlos deslizadores modifican Kp, Ki, K y la consigna en el "
+          "momento. Cerrar la ventana para terminar.\n")
+    anim = FuncAnimation(fig, cuadro, interval=int(INTERVALO * 1000), blit=False,
+                         cache_frame_data=False)
+    plt.show()
+    return anim
+
+
+# ----------------------------------------------------------------------------
+# 7. MAIN
 # ----------------------------------------------------------------------------
 
 if __name__ == "__main__":
@@ -490,12 +833,31 @@ if __name__ == "__main__":
         description="Simulacion del lazo de control termico de una sala de servidores.")
     parser.add_argument("--tiempo-real", action="store_true",
                         help="muestra el ensayo en tiempo acelerado con graficos en vivo")
-    parser.add_argument("--velocidad", type=float, default=120.0,
+    parser.add_argument("--velocidad", type=float, default=None,
                         help="segundos simulados por segundo real en modo tiempo real "
-                             "(por defecto 120: las 4 h del ensayo en 2 min)")
+                             "(por defecto 120 en tiempo real, las 4 h en 2 min; y 300 en el "
+                             "modo interactivo, las 4 h en 48 s)")
+    parser.add_argument("--interactivo", action="store_true",
+                        help="simulacion en linea con controles para iniciar, pausar, continuar, "
+                             "reiniciar, modificar K, Kp, Ki y la consigna, y disparar perturbaciones")
+    parser.add_argument("--kp", type=float, default=KP, help="Kp inicial del modo interactivo [%%/C]")
+    parser.add_argument("--ki", type=float, default=KI,
+                        help="Ki inicial del modo interactivo [%%/(C*s)]")
+    parser.add_argument("--k", type=float, default=K_PLANTA,
+                        help="ganancia inicial de la planta K del modo interactivo [C/%%]")
+    parser.add_argument("--consigna", type=float, default=R_TEMP,
+                        help="consigna inicial del modo interactivo [C]")
+    parser.add_argument("--sin-escenario", action="store_true",
+                        help="modo interactivo sin las perturbaciones programadas del informe")
     args = parser.parse_args()
 
+    if args.interactivo:
+        interactivo(args.kp, args.ki, args.k, args.consigna, args.velocidad or 300.0,
+                    escenario=not args.sin_escenario)
+        sys.exit(0)
+
     if args.tiempo_real:
+        args.velocidad = args.velocidad or 120.0
         print(f"Modo tiempo real: {args.velocidad:.0f} s simulados por segundo real. "
               f"Cerrar la ventana para terminar.\n")
         tiempo_real(simular(), args.velocidad)
@@ -561,6 +923,39 @@ if __name__ == "__main__":
     print(f"Tiempo fuera del rango recomendado ASHRAE    : "
           f"{100*np.mean((r['temp']>ASHRAE_MAX)|(r['temp']<ASHRAE_MIN)):.1f} % del ensayo")
     print(f"u maxima                                     : {np.max(r['u']):.1f} %")
+
+    # --- Clasificacion de cada perturbacion: transitorio tolerable o falla ---
+    # Criterio: transitorio tolerable si la temperatura no sale del rango ASHRAE y vuelve a
+    # la banda de normalidad dentro de 5 constantes de tiempo del lazo (5 x 400 s = 33 min).
+    # Es falla si supera el rango ASHRAE en cualquier instante o no vuelve a tiempo.
+    T_RECUPERACION = 5.0 * TAU_DOM
+    print()
+    print("=" * 96)
+    print(f"CLASIFICACION DE LAS PERTURBACIONES (recuperacion admisible: {T_RECUPERACION / 60:.0f} min)")
+    print("=" * 96)
+    tramos_pert = [("Ola de calor", T_OLA_CALOR, T_ALTA_RACK), ("Alta de rack", T_ALTA_RACK, T_PUERTA),
+                   ("Puerta abierta", T_PUERTA, T_FALLA_CRAH), ("Falla de CRAH", T_FALLA_CRAH, T_FINAL + DT)]
+    for nombre, t_a, t_b in tramos_pert:
+        m = (r["t"] >= t_a) & (r["t"] < t_b)
+        tt, temp_m = r["t"][m], r["temp"][m]
+        fuera = np.abs(temp_m - R_TEMP) > BANDA_NORMAL
+        retorno = (tt[np.where(fuera)[0][-1]] - t_a) / 60.0 if fuera.any() else 0.0
+        fuera_ashrae = np.sum((temp_m > ASHRAE_MAX) | (temp_m < ASHRAE_MIN)) * DT
+        falla = fuera_ashrae > 0 or retorno * 60.0 > T_RECUPERACION
+        print(f"  {nombre:<15s} pico {np.max(temp_m):5.2f} C | fuera de banda {np.sum(fuera) * DT / 60:4.1f} min"
+              f" | retorno a la banda {retorno:4.1f} min | fuera de ASHRAE {fuera_ashrae:3.0f} s"
+              f" -> {'FALLA' if falla else 'transitorio tolerable'}")
+
+    # Duracion maxima tolerable de las perturbaciones temporales
+    m_p = (r["t"] >= T_PUERTA) & (r["t"] < T_FALLA_CRAH)
+    print()
+    print("Duracion de la apertura de puerta -> pico de temperatura")
+    for d in (90, 110, 120, 300, 600, 1800):
+        print(f"  {d:5d} s -> pico {np.max(simular(d_puerta=float(d))['temp'][m_p]):5.2f} C")
+    m_f = r["t"] >= T_FALLA_CRAH
+    t_lim = next(c for c in range(200, 400, 2)
+                 if np.max(simular(t_conmutacion_n1=float(c))["temp"][m_f]) > ASHRAE_MAX)
+    print(f"Duracion maxima de la falla de CRAH sin superar {ASHRAE_MAX:.0f} C: {t_lim - 2} s")
 
     # --- Aporte del anti-windup (falla de CRAH) ---
     r_nw = simular(anti_windup=False)

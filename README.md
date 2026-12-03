@@ -3,7 +3,7 @@
 Trabajo Final Integrador de **Teoría de Control**, UTN FRBA, comisión **K4572**, 2do cuatrimestre 2026.
 Autor: **Santino Bouvet**. Profesor: Omar Oscar Civale.
 
-Este repositorio contiene el programa que simula y verifica el sistema de control descripto en la memoria técnica. El sistema regula la temperatura del pasillo frío de una sala de 20 racks (160 kW), refrigerada por unidades CRAH de agua helada (3 × 90 kW + 1 en reserva N+1). Lo hace mediante un controlador PI digital de acción inversa con anti-windup.
+Este repositorio contiene el programa que simula y verifica el sistema de control descripto en la memoria técnica. El sistema regula la temperatura del pasillo frío de una sala de 20 racks (160 kW), refrigerada por unidades CRAH de agua helada (3 × 90 kW + 1 en reserva N+1). Lo hace mediante un controlador PI de acción inversa con anti-windup.
 
 ## Recursos necesarios
 
@@ -13,7 +13,7 @@ Este repositorio contiene el programa que simula y verifica el sistema de contro
 | Python | 3.9 o superior ([python.org/downloads](https://www.python.org/downloads/)) |
 | Bibliotecas | NumPy y Matplotlib (ver `requirements.txt`) |
 | Hardware | Cualquier PC actual. El ensayo completo tarda unos segundos. |
-| Modo tiempo real | Requiere entorno gráfico (Tkinter, incluido en el instalador oficial de Python) |
+| Modos tiempo real e interactivo | Requieren entorno gráfico (Tkinter, incluido en el instalador oficial de Python) |
 
 ## Acceso e instalación
 
@@ -33,9 +33,31 @@ Este repositorio contiene el programa que simula y verifica el sistema de contro
 | `python simulacion_crah.py` | Ejecuta el ensayo completo de 4 horas. Imprime los parámetros del lazo, extractos del tablero de control, las métricas de desempeño y dos ensayos de sensibilidad: el aporte del anti-windup y el pico de temperatura según cuánto tarde en entrar la unidad de reserva N+1. Genera `tablero_control.log` y los gráficos `g1` a `g5`. |
 | `python simulacion_crah.py --tiempo-real` | Reproduce el ensayo en tiempo acelerado. Los gráficos de temperatura, señal de control y balance térmico se actualizan en vivo, y el tablero se imprime en la consola en cada ciclo de scan (cada 30 s simulados). |
 | `python simulacion_crah.py --tiempo-real --velocidad 60` | Igual que el anterior, pero con 60 s simulados por cada segundo real. Por defecto son 120, de modo que el ensayo dura 2 minutos. |
+| `python simulacion_crah.py --interactivo` | Simulación en línea, descripta en la sección siguiente. |
+| `python simulacion_crah.py --interactivo --kp 5 --ki 0.01` | Igual que el anterior, con valores iniciales elegidos. También acepta `--k`, `--consigna`, `--velocidad` y `--sin-escenario`. |
 | `python diagrama_bloques.py` | Regenera el diagrama de bloques `g0_diagrama_bloques.png`. |
 
 En Linux y macOS puede ser necesario usar `python3` en lugar de `python`.
+
+## Simulación interactiva
+
+Con `--interactivo` la simulación se calcula en línea, paso a paso, y puede parametrizarse mientras corre:
+
+- **Iniciar / Pausar / Continuar**: un mismo botón arranca la simulación, la detiene y la retoma desde donde quedó.
+- **Reiniciar**: vuelve a t = 0 con los parámetros elegidos en ese momento.
+- **Deslizadores**: Kp, Ki, ganancia de la planta K (a través de la capacidad instalada, K = Qmax / (100 · UA)), consigna y velocidad. Los cambios se aplican en el instante.
+- **Perturbaciones**: botones para disparar en el instante actual una ola de calor, el alta de un rack, la apertura de la puerta o la falla de una unidad CRAH.
+- **Escenario del informe**: si está marcado, al reiniciar se programan las cuatro perturbaciones del ensayo de la memoria técnica.
+
+La ventana tiene tres gráficos, que comparten el eje de tiempo:
+
+1. **Variable controlada**: temperatura del pasillo frío θo(t), con la consigna, la banda de normalidad de ±1 °C y el límite ASHRAE de 27 °C.
+2. **Variable manipulada**: señal de control u(t), en % de la capacidad frigorífica. En 100 % el actuador está saturado.
+3. **Balance térmico**: el calor que genera la carga IT frente al calor que extraen los CRAH, junto con la capacidad disponible.
+
+Por defecto avanza 300 s simulados por cada segundo real, de modo que el ensayo de 4 h dura unos 48 s. Al completar las 4 h la simulación se pausa sola; con **Continuar** sigue otro tramo de 4 h.
+
+El panel de la ventana muestra la temperatura, el error, la señal de control y la zona de operación, junto con el amortiguamiento y la constante de tiempo dominante del lazo cerrado que resultan de los parámetros actuales. El tablero de control se imprime en la consola en cada ciclo de scan.
 
 ## Contenido
 
@@ -70,8 +92,17 @@ Resultados principales:
 | Tiempo fuera del rango ASHRAE (18-27 °C) | 0,2 % | 55 % |
 | Temperatura máxima | 27,3 °C | 32,6 °C |
 
-Con la conmutación actual de la reserva (5 min), la falla de una unidad lleva la sala a 27,3 °C durante 36 s. Si la unidad N+1 entra en menos de 4 minutos, el pico queda por debajo de 27 °C (26,3 °C a 4 min, 24,3 °C a 2 min).
+Clasificación de cada perturbación. Es un transitorio tolerable si la temperatura no sale del rango ASHRAE (18-27 °C) y vuelve a la banda de ±1 °C dentro de 33 min (5 constantes de tiempo del lazo cerrado); en caso contrario es una falla.
+
+| Perturbación | Pico | Retorno a la banda | Clasificación |
+|---|---|---|---|
+| Ola de calor | 24,8 °C | 24,1 min | Transitorio tolerable |
+| Alta de rack | 22,9 °C | No sale de la banda | Transitorio tolerable |
+| Apertura de puerta (90 s) | 22,8 °C | No sale de la banda | Transitorio tolerable |
+| Falla de CRAH (5 min) | 27,3 °C (36 s fuera de ASHRAE) | 10,2 min | Falla |
+
+Con la conmutación actual de la reserva (5 min), la falla de una unidad lleva la sala a 27,3 °C durante 36 s. La falla es tolerable si la unidad N+1 entra en menos de unos 280 s (26,3 °C a 4 min, 24,3 °C a 2 min). La apertura de puerta no sale de la banda si dura hasta unos 110 s, y con cualquier duración no supera 24,3 °C.
 
 ## Modificar el ensayo
 
-Todos los parámetros están declarados como constantes al comienzo de `simulacion_crah.py`: consigna, capacidad instalada, sintonía del controlador por asignación de polos (`TAU_DOM` y `ZETA`, de los que se calculan `KP` y `TI`) y tiempo de scan `TS`, cadena de medición y umbrales. Los instantes de las perturbaciones y el tiempo de entrada de la reserva (`T_CONMUTACION_N1`) están en la sección 2 del archivo. La función `simular()` acepta `con_integral=False` (control proporcional puro con polarización fija), `anti_windup=False` y `t_conmutacion_n1=<segundos>`.
+Todos los parámetros están declarados como constantes al comienzo de `simulacion_crah.py`: consigna, capacidad instalada, sintonía del controlador por asignación de polos (`TAU_DOM` y `ZETA`, de los que se calculan `KP` y `TI`) y tiempo de scan `TS`, cadena de medición y umbrales. Los instantes de las perturbaciones y el tiempo de entrada de la reserva (`T_CONMUTACION_N1`) están en la sección 2 del archivo. La función `simular()` acepta `con_integral=False` (control proporcional puro con polarización fija), `anti_windup=False`, `t_conmutacion_n1=<segundos>` y `d_puerta=<segundos>`.
