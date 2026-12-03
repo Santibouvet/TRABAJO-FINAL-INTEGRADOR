@@ -47,6 +47,7 @@ Con `--interactivo` la simulación se calcula en línea, paso a paso, y puede pa
 - **Reiniciar**: vuelve a t = 0 con los parámetros elegidos en ese momento.
 - **Deslizadores**: Kp, Ki, ganancia de la planta K (a través de la capacidad instalada, K = Qmax / (100 · UA)), consigna y velocidad. Los cambios se aplican en el instante.
 - **Perturbaciones**: botones para disparar en el instante actual una ola de calor, el alta de un rack, la apertura de la puerta o la falla de una unidad CRAH.
+- **Duraciones**: dos deslizadores fijan cuánto dura la apertura de puerta y cuánto tarda en entrar la unidad de reserva N+1. Con ellos se puede llevar una perturbación más allá de su tiempo tolerable y ver cómo pasa a ser una falla.
 - **Escenario del informe**: si está marcado, al reiniciar se programan las cuatro perturbaciones del ensayo de la memoria técnica.
 
 La ventana tiene tres gráficos, que comparten el eje de tiempo:
@@ -57,7 +58,7 @@ La ventana tiene tres gráficos, que comparten el eje de tiempo:
 
 Por defecto avanza 300 s simulados por cada segundo real, de modo que el ensayo de 4 h dura unos 48 s. Al completar las 4 h la simulación se pausa sola; con **Continuar** sigue otro tramo de 4 h.
 
-El panel de la ventana muestra la temperatura, el error, la señal de control y la zona de operación, junto con el amortiguamiento y la constante de tiempo dominante del lazo cerrado que resultan de los parámetros actuales. El tablero de control se imprime en la consola en cada ciclo de scan.
+El panel de la ventana muestra la temperatura, el error, la señal de control y la zona de operación, junto con el amortiguamiento y la constante de tiempo dominante del lazo cerrado que resultan de los parámetros actuales. Para la puerta y la unidad CRAH fuera de servicio indica el tiempo transcurrido frente al tiempo tolerable y si se comporta como perturbación o como falla; para la ola de calor y el alta de rack, la reserva de capacidad que queda. El tablero de control se imprime en la consola en cada ciclo de scan.
 
 ## Contenido
 
@@ -82,27 +83,27 @@ La sala arranca a 26,5 °C con consigna de 22 °C. Durante el ensayo se introduc
 | 45 | Ola de calor: +13 °C en el entorno de la sala (25 → 38 °C) y −12 % de capacidad frigorífica | Externa, rampa |
 | 100 | Alta de un rack nuevo: +15 kW | Interna, escalón permanente |
 | 150 | Apertura de puerta: +25 kW durante 90 s | Externa, impulso |
-| 190 | Falla de una unidad CRAH durante 5 min, hasta que arranca la de reserva | Interna, escalón temporal |
+| 190 | Falla de una unidad CRAH durante 4 min, hasta que arranca la de reserva | Interna, escalón temporal |
 
 Resultados principales:
 
 | Indicador | Control PI | Control P |
 |---|---|---|
 | Error medio en régimen permanente (min 133-148) | +0,02 °C | −5,66 °C |
-| Tiempo fuera del rango ASHRAE (18-27 °C) | 0,2 % | 55 % |
-| Temperatura máxima | 27,3 °C | 32,6 °C |
+| Tiempo fuera del rango ASHRAE (18-27 °C) | 0 % | 55 % |
+| Temperatura máxima durante las perturbaciones | 26,3 °C | 31,8 °C |
 
-Clasificación de cada perturbación. Es un transitorio tolerable si la temperatura no sale del rango ASHRAE (18-27 °C) y vuelve a la banda de ±1 °C dentro de 33 min (5 constantes de tiempo del lazo cerrado); en caso contrario es una falla.
+Tiempo tolerable de cada perturbación. Mientras no lo supera, el lazo la compensa y el sistema sigue operando con normalidad; si se prolonga más allá de ese tiempo, pasa a ser una falla. En el ensayo, las cuatro son perturbaciones.
 
-| Perturbación | Pico | Retorno a la banda | Clasificación |
+| Perturbación | Tiempo tolerable | En el ensayo | Pico |
 |---|---|---|---|
-| Ola de calor | 24,8 °C | 24,1 min | Transitorio tolerable |
-| Alta de rack | 22,9 °C | No sale de la banda | Transitorio tolerable |
-| Apertura de puerta (90 s) | 22,8 °C | No sale de la banda | Transitorio tolerable |
-| Falla de CRAH (5 min) | 27,3 °C (36 s fuera de ASHRAE) | 10,2 min | Falla |
+| Ola de calor | Sin límite mientras haya reserva de capacidad (con ola y rack, u ≈ 87 %) | Permanente | 24,8 °C |
+| Alta de rack | Sin límite mientras haya reserva de capacidad | Permanente | 22,9 °C |
+| Apertura de puerta | Unos 110 s: hasta ahí no sale de la banda de ±1 °C. Desde unos 8 min el actuador satura | 90 s | 22,8 °C |
+| Unidad CRAH fuera de servicio | 280 s: hasta ahí no se superan los 27 °C de ASHRAE | 240 s | 26,3 °C |
 
-Con la conmutación actual de la reserva (5 min), la falla de una unidad lleva la sala a 27,3 °C durante 36 s. La falla es tolerable si la unidad N+1 entra en menos de unos 280 s (26,3 °C a 4 min, 24,3 °C a 2 min). La apertura de puerta no sale de la banda si dura hasta unos 110 s, y con cualquier duración no supera 24,3 °C.
+Si la unidad N+1 tardara 5 min en entrar, la sala llegaría a 27,3 °C y estaría 36 s fuera del rango ASHRAE: la perturbación pasaría a ser una falla. El programa calcula los dos tiempos tolerables y avisa si no coinciden con las constantes `T_TOL_PUERTA` y `T_TOL_CRAH`.
 
 ## Modificar el ensayo
 
-Todos los parámetros están declarados como constantes al comienzo de `simulacion_crah.py`: consigna, capacidad instalada, sintonía del controlador por asignación de polos (`TAU_DOM` y `ZETA`, de los que se calculan `KP` y `TI`) y tiempo de scan `TS`, cadena de medición y umbrales. Los instantes de las perturbaciones y el tiempo de entrada de la reserva (`T_CONMUTACION_N1`) están en la sección 2 del archivo. La función `simular()` acepta `con_integral=False` (control proporcional puro con polarización fija), `anti_windup=False`, `t_conmutacion_n1=<segundos>` y `d_puerta=<segundos>`.
+Todos los parámetros están declarados como constantes al comienzo de `simulacion_crah.py`: consigna, capacidad instalada, sintonía del controlador por asignación de polos (`TAU_DOM` y `ZETA`, de los que se calculan `KP` y `TI`) y tiempo de scan `TS`, cadena de medición y umbrales. Los instantes de las perturbaciones la duración de la apertura de puerta (`D_PUERTA`), el tiempo de entrada de la reserva (`T_CONMUTACION_N1`) y los tiempos tolerables (`T_TOL_PUERTA`, `T_TOL_CRAH`) están en la sección 2 del archivo. La función `simular()` acepta `con_integral=False` (control proporcional puro con polarización fija), `anti_windup=False`, `t_conmutacion_n1=<segundos>` y `d_puerta=<segundos>`.

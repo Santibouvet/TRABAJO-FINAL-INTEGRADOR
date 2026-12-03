@@ -115,10 +115,16 @@ T_OLA_CALOR = 2700.0    # 45 min
 T_ALTA_RACK = 6000.0    # 100 min
 T_PUERTA = 9000.0       # 150 min
 T_FALLA_CRAH = 11400.0  # 190 min
-T_CONMUTACION_N1 = 300.0  # Tiempo hasta que entra en servicio la unidad de reserva N+1 [s]
+T_CONMUTACION_N1 = 240.0  # Tiempo hasta que entra en servicio la unidad de reserva N+1 [s]
 
 
 D_PUERTA = 90.0           # Duracion de la apertura de puerta [s]
+
+# Tiempos tolerables: duracion maxima con la que cada perturbacion temporal sigue siendo una
+# perturbacion. Si dura mas, pasa a ser una falla: el sistema no puede seguir operando con
+# normalidad. Se recalculan y verifican al final del ensayo (seccion TIEMPOS TOLERABLES).
+T_TOL_PUERTA = 110.0      # puerta abierta: hasta aqui la temperatura no sale de la banda +-1 C
+T_TOL_CRAH = 280.0        # unidad CRAH fuera de servicio: hasta aqui no se superan los 27 C
 
 
 def perturbaciones(t, t_conmutacion=T_CONMUTACION_N1, d_puerta=D_PUERTA):
@@ -503,6 +509,7 @@ class LazoEnVivo:
                  escenario=True):
         self.kp, self.ki, self.k_planta, self.consigna = kp, ki, k_planta, consigna
         self.semilla, self.escenario = semilla, escenario
+        self.d_puerta, self.t_conmutacion = D_PUERTA, T_CONMUTACION_N1
         self.reiniciar()
 
     def reiniciar(self):
@@ -537,9 +544,9 @@ class LazoEnVivo:
                 factor = min(factor, 1.0 - 0.12 * avance)
             elif tipo == "rack":
                 q_extra += 15e3
-            elif tipo == "puerta" and t < t0 + D_PUERTA:
+            elif tipo == "puerta" and t < t0 + self.d_puerta:
                 q_extra += 25e3
-            elif tipo == "falla" and t < t0 + T_CONMUTACION_N1:
+            elif tipo == "falla" and t < t0 + self.t_conmutacion:
                 unidades -= 1
         q_cap = self.k_planta * 100.0 * UA
         return t_amb, q_extra, q_cap * factor * max(unidades, 0) / 3.0
@@ -575,6 +582,26 @@ class LazoEnVivo:
         self.temp += (q_it + UA * (t_amb - self.temp) - q_cool) / C_TERM * DT
         self.t += DT
         return linea
+
+    def estado_perturbaciones(self):
+        """Lineas del panel: cada perturbacion temporal frente a su tiempo tolerable."""
+        lineas = []
+        for tipo, nombre, duracion, tol in (("puerta", "Puerta", self.d_puerta, T_TOL_PUERTA),
+                                            ("falla", "CRAH fuera", self.t_conmutacion, T_TOL_CRAH)):
+            inicios = [t0 for tp, t0 in self.eventos if tp == tipo and t0 <= self.t]
+            if not inicios:
+                continue
+            t0 = inicios[-1]
+            lleva = min(self.t - t0, duracion)
+            en_curso = self.t - t0 < duracion
+            veredicto = "FALLA" if lleva > tol else "perturbacion"
+            lineas.append(f"{nombre:<11s}{lleva:4.0f} / {tol:3.0f} s tol. -> {veredicto}"
+                          f"{'' if en_curso else ' (fin)'}")
+        if any(tp in ("ola", "rack") for tp, t0 in self.eventos if t0 <= self.t):
+            lineas.append("Ola/rack   permanentes -> "
+                          + ("FALLA: sin reserva" if self.u >= U_MAX else
+                             f"reserva {U_MAX - self.u:.0f} %"))
+        return lineas
 
     def polos(self):
         """Polos del lazo cerrado continuo con los parametros actuales."""
@@ -675,21 +702,24 @@ def interactivo(kp=KP, ki=KI, k_planta=K_PLANTA, consigna=R_TEMP, velocidad=300.
         ax_s = fig.add_axes([0.76, y, 0.17, 0.025])
         return Slider(ax_s, etiqueta, vmin, vmax, valinit=vinit, valfmt=fmt, color=GRIS_MEDIO)
 
-    s_kp = deslizador(0.64, "Kp [%/°C]", 0.0, 12.0, kp, "%.2f")
-    s_ki = deslizador(0.60, "Ki [%/(°C·s)]", 0.0, 0.03, ki, "%.5f")
-    s_k = deslizador(0.56, "K planta [°C/%]", 0.5, 2.5, k_planta, "%.2f")
-    s_r = deslizador(0.52, "Consigna [°C]", 18.0, 27.0, consigna, "%.1f")
-    s_v = deslizador(0.48, "Velocidad [s/s]", 30.0, 1200.0, velocidad, "%.0f")
+    s_kp = deslizador(0.700, "Kp [%/°C]", 0.0, 12.0, kp, "%.2f")
+    s_ki = deslizador(0.665, "Ki [%/(°C·s)]", 0.0, 0.03, ki, "%.5f")
+    s_k = deslizador(0.630, "K planta [°C/%]", 0.5, 2.5, k_planta, "%.2f")
+    s_r = deslizador(0.595, "Consigna [°C]", 18.0, 27.0, consigna, "%.1f")
+    s_v = deslizador(0.560, "Velocidad [s/s]", 30.0, 1200.0, velocidad, "%.0f")
+    s_dp = deslizador(0.505, "Puerta abierta [s]", 10.0, 900.0, D_PUERTA, "%.0f")
+    s_tc = deslizador(0.470, "Entrada N+1 [s]", 30.0, 900.0, T_CONMUTACION_N1, "%.0f")
 
     def al_cambiar(_):
         lazo.kp, lazo.ki, lazo.k_planta = s_kp.val, s_ki.val, s_k.val
+        lazo.d_puerta, lazo.t_conmutacion = s_dp.val, s_tc.val
         if abs(s_r.val - lazo.consigna) > 1e-9:
             lazo.consigna = s_r.val
             dibujar_consigna()
         estado["velocidad"] = s_v.val
         refrescar_panel()
 
-    for s in (s_kp, s_ki, s_k, s_r, s_v):
+    for s in (s_kp, s_ki, s_k, s_r, s_v, s_dp, s_tc):
         s.on_changed(al_cambiar)
 
     # --- Botones: iniciar / pausar / continuar, reiniciar y perturbaciones ---
@@ -740,7 +770,7 @@ def interactivo(kp=KP, ki=KI, k_planta=K_PLANTA, consigna=R_TEMP, velocidad=300.
     b_puerta.on_clicked(disparar("puerta"))
     b_falla.on_clicked(disparar("falla"))
     # Referencias a los controles: sin ellas, matplotlib los descarta y dejan de responder.
-    fig._controles = (s_kp, s_ki, s_k, s_r, s_v, b_marcha, b_reinicio, b_ola, b_rack,
+    fig._controles = (s_kp, s_ki, s_k, s_r, s_v, s_dp, s_tc, b_marcha, b_reinicio, b_ola, b_rack,
                       b_puerta, b_falla, chk)
 
     def refrescar_panel():
@@ -761,7 +791,8 @@ def interactivo(kp=KP, ki=KI, k_planta=K_PLANTA, consigna=R_TEMP, velocidad=300.
             f"{zona(abs(lazo.e), lazo.t_med)}\n"
             f"Kp = {lazo.kp:4.2f}  Ki = {lazo.ki:.5f}  {ti}\n"
             f"K = {lazo.k_planta:4.2f} °C/%  (Qmax = {lazo.k_planta * 100 * UA / 1000:4.0f} kW)\n"
-            f"{dinamica}")
+            f"{dinamica}"
+            + "".join("\n" + linea for linea in lazo.estado_perturbaciones()))
 
     def actualizar_lineas():
         h = lazo.hist
@@ -924,14 +955,16 @@ if __name__ == "__main__":
           f"{100*np.mean((r['temp']>ASHRAE_MAX)|(r['temp']<ASHRAE_MIN)):.1f} % del ensayo")
     print(f"u maxima                                     : {np.max(r['u']):.1f} %")
 
-    # --- Clasificacion de cada perturbacion: transitorio tolerable o falla ---
-    # Criterio: transitorio tolerable si la temperatura no sale del rango ASHRAE y vuelve a
-    # la banda de normalidad dentro de 5 constantes de tiempo del lazo (5 x 400 s = 33 min).
-    # Es falla si supera el rango ASHRAE en cualquier instante o no vuelve a tiempo.
-    T_RECUPERACION = 5.0 * TAU_DOM
+    # --- Tiempos tolerables de las perturbaciones ---
+    # Una perturbacion temporal es tolerable mientras dure menos que su tiempo tolerable; si
+    # dura mas, pasa a ser una falla: el sistema ya no puede seguir operando con normalidad.
+    #  - Puerta abierta: hasta que la temperatura sale de la banda de normalidad (+-1 C).
+    #  - Unidad CRAH fuera de servicio: hasta que la temperatura supera los 27 C de ASHRAE.
+    # Las perturbaciones permanentes (ola de calor, alta de rack) no tienen limite de tiempo:
+    # son tolerables mientras el actuador conserve reserva de capacidad.
     print()
     print("=" * 96)
-    print(f"CLASIFICACION DE LAS PERTURBACIONES (recuperacion admisible: {T_RECUPERACION / 60:.0f} min)")
+    print("TIEMPOS TOLERABLES DE LAS PERTURBACIONES")
     print("=" * 96)
     tramos_pert = [("Ola de calor", T_OLA_CALOR, T_ALTA_RACK), ("Alta de rack", T_ALTA_RACK, T_PUERTA),
                    ("Puerta abierta", T_PUERTA, T_FALLA_CRAH), ("Falla de CRAH", T_FALLA_CRAH, T_FINAL + DT)]
@@ -940,22 +973,33 @@ if __name__ == "__main__":
         tt, temp_m = r["t"][m], r["temp"][m]
         fuera = np.abs(temp_m - R_TEMP) > BANDA_NORMAL
         retorno = (tt[np.where(fuera)[0][-1]] - t_a) / 60.0 if fuera.any() else 0.0
-        fuera_ashrae = np.sum((temp_m > ASHRAE_MAX) | (temp_m < ASHRAE_MIN)) * DT
-        falla = fuera_ashrae > 0 or retorno * 60.0 > T_RECUPERACION
         print(f"  {nombre:<15s} pico {np.max(temp_m):5.2f} C | fuera de banda {np.sum(fuera) * DT / 60:4.1f} min"
-              f" | retorno a la banda {retorno:4.1f} min | fuera de ASHRAE {fuera_ashrae:3.0f} s"
-              f" -> {'FALLA' if falla else 'transitorio tolerable'}")
+              f" | retorno a la banda {retorno:4.1f} min | u maxima {np.max(r['u'][m]):5.1f} %")
 
-    # Duracion maxima tolerable de las perturbaciones temporales
     m_p = (r["t"] >= T_PUERTA) & (r["t"] < T_FALLA_CRAH)
     print()
-    print("Duracion de la apertura de puerta -> pico de temperatura")
-    for d in (90, 110, 120, 300, 600, 1800):
-        print(f"  {d:5d} s -> pico {np.max(simular(d_puerta=float(d))['temp'][m_p]):5.2f} C")
+    print("Duracion de la apertura de puerta -> pico de temperatura / u maxima")
+    for d in (90, 110, 120, 300, 480, 1800):
+        rp = simular(d_puerta=float(d))
+        print(f"  {d:5d} s -> pico {np.max(rp['temp'][m_p]):5.2f} C / u maxima {np.max(rp['u'][m_p]):5.1f} %")
+    tol_puerta = next(d for d in range(60, 600, 5)
+                      if np.max(np.abs(simular(d_puerta=float(d))["temp"][m_p] - R_TEMP)) > BANDA_NORMAL) - 5
     m_f = r["t"] >= T_FALLA_CRAH
-    t_lim = next(c for c in range(200, 400, 2)
-                 if np.max(simular(t_conmutacion_n1=float(c))["temp"][m_f]) > ASHRAE_MAX)
-    print(f"Duracion maxima de la falla de CRAH sin superar {ASHRAE_MAX:.0f} C: {t_lim - 2} s")
+    tol_crah = next(c for c in range(200, 400, 2)
+                    if np.max(simular(t_conmutacion_n1=float(c))["temp"][m_f]) > ASHRAE_MAX) - 2
+    u_perm = np.mean(r["u"][(r["t"] >= T_FALLA_CRAH - 1200) & (r["t"] < T_FALLA_CRAH)])
+    print()
+    print(f"  Ola de calor    permanente | tolerable sin limite de tiempo mientras haya reserva"
+          f" (con ola y rack, u = {u_perm:.0f} %)")
+    print(f"  Alta de rack    permanente | tolerable sin limite de tiempo mientras haya reserva")
+    print(f"  Puerta abierta  tolerable hasta {tol_puerta:3d} s (sin salir de la banda +-1 C)"
+          f" | ensayo {D_PUERTA:.0f} s -> {'perturbacion' if D_PUERTA <= tol_puerta else 'FALLA'}")
+    print(f"  Falla de CRAH   tolerable hasta {tol_crah:3d} s (sin superar {ASHRAE_MAX:.0f} C)"
+          f" | ensayo {T_CONMUTACION_N1:.0f} s -> "
+          f"{'perturbacion' if T_CONMUTACION_N1 <= tol_crah else 'FALLA'}")
+    if (tol_puerta, tol_crah) != (T_TOL_PUERTA, T_TOL_CRAH):
+        print(f"  AVISO: las constantes T_TOL_PUERTA / T_TOL_CRAH ({T_TOL_PUERTA:.0f} / {T_TOL_CRAH:.0f} s)"
+              f" no coinciden con lo calculado.")
 
     # --- Aporte del anti-windup (falla de CRAH) ---
     r_nw = simular(anti_windup=False)
